@@ -19,13 +19,17 @@ public class GameStateMachine : MonoBehaviour
     public int[] Wins = new int[2];
     public int ChosenPocket { get; private set; }
     public bool Paused { get; private set; }
+    public float InputLockUntil;
+    public bool InputLocked { get { return Time.unscaledTime < InputLockUntil; } }
+    /// <summary>Número da partida dentro da melhor de 3 (1, 2 ou 3).</summary>
+    public int GameNumber { get { return Mathf.Min(3, Wins[0] + Wins[1] + 1); } }
     public int MatchWinner { get; private set; } = -1;
     public GameStateId StateId { get { return current != null ? current.Id : GameStateId.None; } }
     public float TurnEndDelay { get; private set; } = 0.6f;
     public PhaseConfig CurrentPhase { get { return phases[Mathf.Clamp(PhaseIndex, 0, phases.Length - 1)]; } }
 
     // estados
-    public GameState SPlacing, SAiming, SCharging, SBallsMoving, SEvaluating, STurnEnd, SPhaseEnd, SMatchEnd;
+    public GameState SPlacing, SAiming, SCharging, SBallsMoving, SEvaluating, STurnEnd, SPhaseEnd, SMatchEnd, SPhaseSelect;
     GameState current;
 
     int starter;
@@ -62,6 +66,7 @@ public class GameStateMachine : MonoBehaviour
         STurnEnd = new TurnEndState(this);
         SPhaseEnd = new PhaseEndState(this);
         SMatchEnd = new MatchEndState(this);
+        SPhaseSelect = new PhaseSelectState(this);
     }
 
     static PhaseConfig[] BuildDefaultPhases()
@@ -100,7 +105,24 @@ public class GameStateMachine : MonoBehaviour
         Wins[0] = 0; Wins[1] = 0;
         MatchWinner = -1;
         starter = 0;
-        StartPhase(0);
+        CurrentPlayer = 0;
+        ChosenPocket = 0;
+        needPlacement = false;
+        Registry.ResetAll();
+        Change(SPhaseSelect);          // o jogador escolhe a fase da melhor de 3
+    }
+
+    public void OnEnterPhaseSelect()
+    {
+        if (TableVisuals.Instance != null) TableVisuals.Instance.Apply(CurrentPhase);
+    }
+
+    /// <summary>Chamado pelo menu "Escolha a fase": a série inteira (melhor de 3) acontece nessa fase.</summary>
+    public void SelectPhase(int idx)
+    {
+        if (StateId != GameStateId.PhaseSelect) return;
+        idx = Mathf.Clamp(idx, 0, phases.Length - 1);
+        StartPhase(idx);
     }
 
     public void StartPhase(int idx)
@@ -112,12 +134,14 @@ public class GameStateMachine : MonoBehaviour
         Registry.ResetAll();
         if (TableVisuals.Instance != null) TableVisuals.Instance.Apply(CurrentPhase);
         GameEvents.RaisePhaseStarted(idx);
-        GameEvents.RaiseMessage(CurrentPhase.displayName + " (" + CurrentPhase.difficulty + ") - " + GameRules.PlayerName(CurrentPlayer) + " começa");
+        GameEvents.RaiseMessage(CurrentPhase.displayName + " (" + CurrentPhase.difficulty + ") - Partida " + GameNumber + " de 3 - " + GameRules.PlayerName(CurrentPlayer) + " começa");
         Change(SAiming);
     }
 
     public void OnEnterAiming()
     {
+        // evita que o clique que acabou de posicionar a branca já comece a tacada
+        InputLockUntil = Time.unscaledTime + 0.3f;
         if (!Registry.cueBall.onTable) Registry.ReturnToTable(Registry.cueBall);
         Registry.HighlightPocket(ChosenPocket);
         if (NeedsPocketChoice && ChosenPocket == 0)
@@ -194,8 +218,8 @@ void Update()
         else if (kb.f3Key.wasPressedThisFrame)
         {
             Wins[0] = 1; Wins[1] = 1; MatchWinner = -1;
-            GameEvents.RaiseMessage("[TESTE] Série 1 x 1 - Fase 3");
-            StartPhase(phases.Length - 1);
+            GameEvents.RaiseMessage("[TESTE] Série 1 x 1 - partida decisiva");
+            StartPhase(PhaseIndex);
         }
     }
 #endif
@@ -203,7 +227,8 @@ void Update()
     // ---------------- avaliação ----------------
     public void EvaluateShot()
     {
-        var res = Referee.Evaluate(CurrentPlayer, CurrentPhase, ChosenPocket, ownLeftAtStart, Registry.cueBall, Registry.shotPockets);
+        int shooter = CurrentPlayer;
+        var res = Referee.Evaluate(shooter, CurrentPhase, ChosenPocket, ownLeftAtStart, Registry.cueBall, Registry.shotPockets);
 
         foreach (var b in res.toReturn) Registry.ReturnToTable(b);
         needPlacement = false;
@@ -215,10 +240,30 @@ void Update()
         ChosenPocket = 0;
         Registry.HighlightPocket(0);
 
-        if (res.message != null)
+        // dourada sem querer: derrota instantânea da partida
+        if (res.goldLoss)
         {
-            if (res.foul) GameEvents.RaiseFoul(res.message);
-            else GameEvents.RaiseMessage(res.message);
+            if (res.message != null) GameEvents.RaiseFoul(res.message);
+            EndPhase(1 - shooter);
+            return;
+        }
+
+        // falta / bola fora da caçapa escolhida: o adversário ganha uma bola aleatória
+        string msg = res.message;
+        if (res.penalty)
+        {
+            int victim = 1 - shooter;
+            if (RemoveRandomBall(victim))
+            {
+                string extra = GameRules.PlayerName(victim) + " ganha uma bola: sai da mesa!";
+                msg = msg == null ? extra : msg + "  |  " + extra;
+            }
+        }
+
+        if (msg != null)
+        {
+            if (res.foul || res.penalty) GameEvents.RaiseFoul(msg);
+            else GameEvents.RaiseMessage(msg);
         }
 
         if (res.phaseWon)
@@ -227,7 +272,7 @@ void Update()
             return;
         }
 
-        TurnEndDelay = res.message != null ? 1.4f : 0.5f;
+        TurnEndDelay = msg != null ? (res.penalty ? 2.0f : 1.4f) : 0.5f;
         if (!res.keepTurn)
         {
             CurrentPlayer = 1 - CurrentPlayer;
@@ -238,6 +283,18 @@ void Update()
             GameEvents.RaiseMessage("Boa! " + GameRules.PlayerName(CurrentPlayer) + " joga de novo");
         }
         Change(STurnEnd);
+    }
+
+    /// <summary>Tira uma bola aleatória (ainda na mesa) do jogador; conta como encaçapada para ele.</summary>
+    bool RemoveRandomBall(int player)
+    {
+        var t = GameRules.OwnType(player);
+        var list = new List<BallController>();
+        foreach (var b in Registry.all)
+            if (b.type == t && b.onTable) list.Add(b);
+        if (list.Count == 0) return false;
+        list[Random.Range(0, list.Count)].RemoveFromPlay();
+        return true;
     }
 
     public void AfterTurnEnd()
@@ -257,13 +314,14 @@ void Update()
 
     public void AfterPhaseEnd()
     {
-        bool over = Wins[0] >= 2 || Wins[1] >= 2 || PhaseIndex >= phases.Length - 1;
+        // melhor de 3 na MESMA fase: quem chegar a 2 vitórias leva a série
+        bool over = Wins[0] >= 2 || Wins[1] >= 2;
         if (over)
         {
             MatchWinner = Wins[0] > Wins[1] ? 0 : 1;
             Change(SMatchEnd);
         }
-        else StartPhase(PhaseIndex + 1);
+        else StartPhase(PhaseIndex);
     }
 
     public void OnEnterMatchEnd()

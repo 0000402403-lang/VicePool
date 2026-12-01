@@ -8,6 +8,8 @@ public class ShotResult
     public bool phaseWon;
     public string message;
     public bool cueReturn;
+    public bool penalty;    // o adversário ganha uma bola aleatória tirada da mesa
+    public bool goldLoss;   // dourada encaçapada sem querer: perde a partida na hora
     public List<BallController> toReturn = new List<BallController>();
 }
 
@@ -23,19 +25,22 @@ public class RuleReferee : MonoBehaviour
 
         bool foul = false;
         string msg = null;
-        bool validOwn = false, opponentPocketed = false, goldWin = false;
+        bool validOwn = false, opponentPocketed = false, goldWin = false, penalty = false, goldLoss = false;
         BallController gold = null;
 
-        // --- faltas de contato ---
+        // --- faltas de contato (direta, branca sem tocar, bola errada primeiro) ---
         if (!cue.onTable) { foul = true; r.cueReturn = true; msg = "Falta: bola branca encaçapada!"; }
         else if (!cue.hasFirstHit) { foul = true; msg = "Falta: a branca não tocou em nenhuma bola!"; }
         else if (cue.firstHitType == opp) { foul = true; msg = "Falta: primeiro contato na bola do adversário!"; }
+
+        // toda falta dá uma bola aleatória ao adversário
+        if (foul) penalty = true;
 
         // --- bolas encaçapadas ---
         foreach (var p in rec)
         {
             var b = p.ball;
-            if (b.type == BallType.Cue) { foul = true; r.cueReturn = true; if (msg == null || !msg.StartsWith("Falta: bola branca")) msg = "Falta: bola branca encaçapada!"; continue; }
+            if (b.type == BallType.Cue) { foul = true; penalty = true; r.cueReturn = true; if (msg == null || !msg.StartsWith("Falta: bola branca")) msg = "Falta: bola branca encaçapada!"; continue; }
 
             bool isGold = b.type == BallType.Gold;
             string why;
@@ -44,10 +49,17 @@ public class RuleReferee : MonoBehaviour
             if (b.type == own)
             {
                 if (ok) { b.keptPocketed = true; validOwn = true; }
-                else { r.toReturn.Add(b); if (msg == null) msg = why; }
+                else
+                {
+                    // bola sua fora da caçapa escolhida (ou sem tabela): volta à mesa e o adversário ganha uma bola aleatória
+                    r.toReturn.Add(b);
+                    penalty = true;
+                    if (msg == null) msg = why;
+                }
             }
             else if (b.type == opp)
             {
+                // bola do adversário encaçapada já conta para o dono dela
                 b.keptPocketed = true;
                 opponentPocketed = true;
                 if (msg == null) msg = "Bola do adversário encaçapada!";
@@ -55,9 +67,15 @@ public class RuleReferee : MonoBehaviour
             else if (isGold)
             {
                 gold = b;
-                if (ownLeftAtStart > 0) { r.toReturn.Add(b); if (msg == null) msg = "Bola dourada antes da hora! Volta ao centro."; }
+                if (ownLeftAtStart > 0)
+                {
+                    // dourada antes da hora: derrota instantânea
+                    r.toReturn.Add(b);
+                    goldLoss = true;
+                    msg = "Bola dourada antes da hora! " + GameRules.PlayerName(player) + " perde a partida!";
+                }
                 else if (ok) { b.keptPocketed = true; goldWin = true; }
-                else { r.toReturn.Add(b); if (msg == null) msg = why; }
+                else { r.toReturn.Add(b); penalty = true; if (msg == null) msg = why; }
             }
         }
 
@@ -69,8 +87,10 @@ public class RuleReferee : MonoBehaviour
         }
 
         r.foul = foul;
+        r.penalty = penalty && !goldLoss;
+        r.goldLoss = goldLoss;
         r.phaseWon = goldWin;
-        r.keepTurn = !foul && validOwn && !opponentPocketed && !goldWin;
+        r.keepTurn = !foul && validOwn && !opponentPocketed && !goldWin && !penalty && !goldLoss;
         r.message = msg;
         return r;
     }

@@ -81,6 +81,36 @@ public class BallController : MonoBehaviour
         StartCoroutine(Sink(pocketPos));
     }
 
+    /// <summary>Tira a bola da mesa como bônus/penalidade de regra (conta como encaçapada para o dono).</summary>
+    public void RemoveFromPlay()
+    {
+        if (!onTable) return;
+        onTable = false;
+        keptPocketed = true;
+        rb.linearVelocity = Vector3.zero;
+        rb.angularVelocity = Vector3.zero;
+        rb.isKinematic = true;
+        GetComponent<Collider>().enabled = false;
+        StartCoroutine(Vanish());
+    }
+
+    IEnumerator Vanish()
+    {
+        float t = 0f;
+        Vector3 s = transform.position;
+        Vector3 sc = Vector3.one * Radius * 2f;
+        while (t < 1f)
+        {
+            t += Time.deltaTime / 0.45f;
+            float k = Mathf.Clamp01(t);
+            transform.position = s + Vector3.up * (0.10f * k);
+            transform.localScale = sc * (1f - k);
+            yield return null;
+        }
+        gameObject.SetActive(false);
+    }
+
+
     IEnumerator Sink(Vector3 target)
     {
         float t = 0f;

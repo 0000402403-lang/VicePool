@@ -4,7 +4,7 @@ using UnityEngine;
 
 public enum BallType { Cue, Red, Blue, Gold }
 
-public enum GameStateId { None, Placing, Aiming, Charging, BallsMoving, Evaluating, TurnEnd, PhaseEnd, MatchEnd }
+public enum GameStateId { None, PhaseSelect, Placing, Aiming, Charging, BallsMoving, Evaluating, TurnEnd, PhaseEnd, MatchEnd }
 
 /// <summary>Geometria fixa da mesa hexagonal (metros). Caçapa N fica no vértice N (1 = direita, anti-horário).</summary>
 public static class TableGeometry

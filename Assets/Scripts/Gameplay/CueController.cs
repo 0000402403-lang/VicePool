@@ -18,6 +18,7 @@ public class CueController : MonoBehaviour
     float power;
     int builtStyle = -1;
     bool visible = true;
+    bool wasAiming;
 
     struct CueStyle { public Color shaft, butt, band, tip; }
     static readonly CueStyle[] Styles = new CueStyle[4];
@@ -33,17 +34,34 @@ public class CueController : MonoBehaviour
         sg.transform.SetParent(transform, false);
         stick = sg.transform;
 
-        line1 = MakeLine("MiraLinha", Palette.A(Palette.Ciano, 0.9f), 0.012f);
-        line2 = MakeLine("MiraSaida", Palette.A(Palette.HotPink, 0.9f), 0.010f);
+        // mira toda branca
+        line1 = MakeLine("MiraLinha", Palette.A(Color.white, 0.95f), 0.014f);
+        line2 = MakeLine("MiraSaida", Palette.A(Color.white, 0.55f), 0.010f);
 
         var gg = new GameObject("MiraFantasma");
         gg.transform.SetParent(transform, false);
         ghost = gg.AddComponent<SpriteRenderer>();
         ghost.sprite = Sprite.Create(Tex.RingTex(128, 0.78f, 1f), new Rect(0, 0, 128, 128), new Vector2(0.5f, 0.5f), 100f);
-        ghost.color = Palette.A(Palette.Ciano, 0.95f);
+        ghost.color = Palette.A(Color.white, 0.95f);
         gg.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
         gg.transform.localScale = Vector3.one * (BallController.Radius * 2f / 1.28f);
         SetVisible(false);
+    }
+
+    /// <summary>Direção inicial da mira: para a bola mais próxima (evita mirar "para lugar aleatório" depois de posicionar a branca).</summary>
+    Vector3 DefaultAim(Vector3 cuePos)
+    {
+        Vector3 dir = -cuePos; dir.y = 0f;
+        float best = float.MaxValue;
+        foreach (var b in reg.all)
+        {
+            if (b == reg.cueBall || !b.onTable) continue;
+            Vector3 d = b.transform.position - cuePos; d.y = 0f;
+            float m = d.sqrMagnitude;
+            if (m > 1e-4f && m < best) { best = m; dir = d; }
+        }
+        if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
+        return dir.normalized;
     }
 
     LineRenderer MakeLine(string n, Color c, float w)
@@ -114,6 +132,7 @@ public class CueController : MonoBehaviour
         bool aiming = st == GameStateId.Aiming || st == GameStateId.Charging;
         if (!aiming)
         {
+            wasAiming = false;
             if (visible) SetVisible(false);
             if (power != 0f) { power = 0f; GameEvents.RaisePower(0f); }
             return;
@@ -130,6 +149,9 @@ public class CueController : MonoBehaviour
 
         Vector3 cuePos = reg.cueBall.transform.position;
         cuePos.y = BallController.Radius;
+
+        // ao (re)entrar na mira, começa apontando para uma bola, não para uma direção antiga
+        if (!wasAiming) { aimDir = DefaultAim(cuePos); wasAiming = true; }
 
         Ray ray = cam.ScreenPointToRay(mouse.position.ReadValue());
         var plane = new Plane(Vector3.up, new Vector3(0f, BallController.Radius, 0f));
@@ -156,7 +178,8 @@ public class CueController : MonoBehaviour
                 int p = NearestPocket(mouseWorld, 0.45f);
                 if (p > 0) gsm.SelectPocket(p);
             }
-            if (mouse.leftButton.wasPressedThisFrame)
+            // o clique que posicionou a branca não pode virar tacada (trava curta ao entrar na mira)
+            if (mouse.leftButton.wasPressedThisFrame && !gsm.InputLocked)
             {
                 if (gsm.NeedsPocketChoice && gsm.ChosenPocket == 0)
                 {
